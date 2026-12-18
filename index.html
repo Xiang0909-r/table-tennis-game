@@ -48,6 +48,11 @@
     min-height:44px;padding:0 14px;cursor:pointer;backdrop-filter:blur(8px);transition:background .15s,transform .1s}
   .btn:active{transform:scale(.96)}
   .btn.on{background:var(--accent);color:#1a1405;border-color:transparent}
+  #soundBtn{display:inline-flex;align-items:center;gap:6px;justify-content:center}
+  #soundBtn svg{width:16px;height:16px;flex:none}
+  #soundBtn .waves{transition:opacity .15s}
+  #soundBtn:not(.on) .waves{opacity:.2}
+  .sound-note{margin-top:12px;font-size:12px;color:var(--dim)}
   .btn.primary{background:var(--red);border-color:transparent;color:#fff;font-size:16px;font-weight:800;padding:0 26px;
     box-shadow:0 6px 22px rgba(232,56,47,.45)}
   #serveBtn{position:fixed;right:16px;bottom:calc(max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)) + 78px);
@@ -118,7 +123,7 @@
   <div id="rallyTag">來回 0 拍</div>
   <div class="group">
     <button class="btn on" id="landingBtn" aria-label="顯示球的落點開關" aria-pressed="true">落點 開</button>
-    <button class="btn" id="soundBtn" aria-label="音效開關">音效 開</button>
+    <button class="btn on" id="soundBtn" aria-label="音效開關" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor" stroke="none"/><path class="waves" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="waves" d="M18.4 5.6a9 9 0 0 1 0 12.8"/></svg><span id="soundLabel">音效 開</span></button>
     <button class="btn" id="restartBtn">重新開始</button>
   </div>
 </div>
@@ -138,6 +143,7 @@
       <button class="btn" data-diff="hard">困難</button>
     </div>
     <button class="btn primary bigstart" id="startBtn">開始比賽</button>
+    <p class="sound-note">建議開啟聲音遊玩；iPhone 若沒聲音，請關閉靜音模式並調高音量。</p>
   </div>
 </div>
 <div class="overlay hidden" id="endOverlay">
@@ -1043,45 +1049,136 @@ var blob=new THREE.Mesh(new THREE.CircleGeometry(0.05,20),
   new THREE.MeshBasicMaterial({color:0x000000,transparent:true,opacity:0.3,depthWrite:false}));
 blob.rotation.x=-Math.PI/2;scene.add(blob);
 
-var AC=null,masterGain=null,soundOn=true;
+var AC=null,masterGain=null,compNode=null,noiseBuf=null,soundOn=true;
+var sfxCount={};
+function bumpSfx(name){sfxCount[name]=(sfxCount[name]||0)+1;}
+/* iOS Safari only lets audio start from a real user gesture (click /
+   touchend). The context is therefore created lazily inside gesture
+   handlers -- never on page load -- resumed on every gesture until it is
+   running, and unlocked with a silent buffer started in the gesture.
+   All sounds are synthesized with Web Audio: no external audio files, so
+   the single exported HTML file sounds the same on GitHub Pages. */
 function ensureAudio(){
-  if(AC){if(AC.state==='suspended')AC.resume();return;}
-  try{
-    AC=new (window.AudioContext||window.webkitAudioContext)();
-    masterGain=AC.createGain();masterGain.gain.value=0.85;masterGain.connect(AC.destination);
-  }catch(e){AC=null;}
+  if(!AC){
+    try{
+      var Ctx=window.AudioContext||window.webkitAudioContext;
+      if(!Ctx)return null;
+      AC=new Ctx();
+      masterGain=AC.createGain();
+      masterGain.gain.value=soundOn?1.15:0;
+      compNode=AC.createDynamicsCompressor();
+      compNode.threshold.value=-16;compNode.knee.value=18;compNode.ratio.value=7;
+      compNode.attack.value=0.003;compNode.release.value=0.18;
+      masterGain.connect(compNode);compNode.connect(AC.destination);
+      noiseBuf=AC.createBuffer(1,AC.sampleRate,AC.sampleRate);
+      var d=noiseBuf.getChannelData(0),i;
+      for(i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+    }catch(e){AC=null;return null;}
+  }
+  if(AC.state==='suspended'||AC.state==='interrupted'){
+    var pr=AC.resume();if(pr&&pr.catch)pr.catch(function(){});
+  }
+  try{ /* silent-buffer unlock, started inside the gesture */
+    var sb=AC.createBufferSource();
+    sb.buffer=AC.createBuffer(1,1,AC.sampleRate);
+    sb.connect(AC.destination);sb.start(0);
+  }catch(e){}
+  return AC;
 }
+function unlockAudio(){ensureAudio();}
+function audioReady(){return !!AC&&soundOn;}
 function tone(f0,f1,dur,type,vol,when){
-  if(!AC||!soundOn)return;
-  var t0=AC.currentTime+(when||0);
+  if(!audioReady())return;
+  if(AC.state!=='running')ensureAudio();
+  var t0=AC.currentTime+0.005+(when||0);
   var o=AC.createOscillator(),g=AC.createGain();
-  o.type=type||'sine';o.frequency.setValueAtTime(f0,t0);
+  o.type=type||'sine';
+  o.frequency.setValueAtTime(Math.max(f0,1),t0);
   o.frequency.exponentialRampToValueAtTime(Math.max(f1,1),t0+dur);
-  g.gain.setValueAtTime(vol,t0);g.gain.exponentialRampToValueAtTime(0.0001,t0+dur);
-  o.connect(g);g.connect(masterGain);o.start(t0);o.stop(t0+dur+0.02);
-}
-function noiseBurst(dur,freq,vol,type){
-  if(!AC||!soundOn)return;
-  var t0=AC.currentTime,len=Math.max(1,AC.sampleRate*dur|0);
-  var buf=AC.createBuffer(1,len,AC.sampleRate),d=buf.getChannelData(0),i;
-  for(i=0;i<len;i++)d[i]=(Math.random()*2-1)*(1-i/len);
-  var src=AC.createBufferSource();src.buffer=buf;
-  var f=AC.createBiquadFilter();f.type=type||'bandpass';f.frequency.value=freq;f.Q.value=1.1;
-  var g=AC.createGain();g.gain.setValueAtTime(vol,t0);
+  g.gain.setValueAtTime(0.0001,t0);
+  g.gain.exponentialRampToValueAtTime(vol,t0+0.006);
   g.gain.exponentialRampToValueAtTime(0.0001,t0+dur);
-  src.connect(f);f.connect(g);g.connect(masterGain);src.start(t0);
+  o.connect(g);g.connect(masterGain);o.start(t0);o.stop(t0+dur+0.03);
+}
+function noiseBurst(dur,freq,vol,type,when,freqEnd,q){
+  if(!audioReady()||!noiseBuf)return;
+  if(AC.state!=='running')ensureAudio();
+  var t0=AC.currentTime+0.005+(when||0);
+  var src=AC.createBufferSource();src.buffer=noiseBuf;src.loop=true;
+  src.playbackRate.value=0.85+Math.random()*0.3;
+  var f=AC.createBiquadFilter();f.type=type||'bandpass';f.Q.value=q||1.0;
+  f.frequency.setValueAtTime(freq,t0);
+  if(freqEnd)f.frequency.exponentialRampToValueAtTime(Math.max(freqEnd,40),t0+dur);
+  var g=AC.createGain();
+  g.gain.setValueAtTime(0.0001,t0);
+  g.gain.exponentialRampToValueAtTime(vol,t0+Math.min(0.012,dur*0.25));
+  g.gain.exponentialRampToValueAtTime(0.0001,t0+dur);
+  src.connect(f);f.connect(g);g.connect(masterGain);
+  src.start(t0,Math.random()*0.5);src.stop(t0+dur+0.03);
+}
+function claps(n,span,vol){
+  for(var i=0;i<n;i++)
+    noiseBurst(0.05,1500+Math.random()*900,vol,'bandpass',Math.random()*span,null,2.2);
 }
 var sfx={
-  paddle:function(p){noiseBurst(0.07,1900,0.25+p*0.4);tone(340+p*260,120,0.09,'triangle',0.22+p*0.25);},
-  table:function(v){noiseBurst(0.045,2600,clamp(v,0.05,0.4));tone(1050,700,0.05,'sine',clamp(v*0.5,0.02,0.16));},
-  net:function(){noiseBurst(0.16,700,0.18,'lowpass');},
-  floor:function(){tone(220,90,0.12,'sine',0.12);},
-  point:function(win){
-    if(win){tone(660,660,0.12,'triangle',0.22);tone(880,880,0.16,'triangle',0.22,0.12);}
-    else{tone(330,330,0.14,'triangle',0.18);tone(247,247,0.2,'triangle',0.18,0.14);}
-  },
-  cheer:function(){noiseBurst(0.9,1100,0.16,'bandpass');noiseBurst(1.2,700,0.1,'lowpass');},
-  smash:function(){noiseBurst(0.1,2600,0.65);tone(520,70,0.22,'triangle',0.55);tone(1560,900,0.1,'sine',0.2);}
+  paddle:function(p){bumpSfx('paddle');p=clamp(p==null?0.4:p,0,1);
+    noiseBurst(0.05,3200,0.34+p*0.42,'highpass');
+    tone(760+p*620,420+p*260,0.085,'triangle',0.34+p*0.36);
+    tone(1560+p*700,980,0.045,'sine',0.14+p*0.16);},
+  table:function(v){bumpSfx('table');var vol=clamp(v*1.5,0.16,0.62);
+    noiseBurst(0.045,2100,vol*0.75,'bandpass');
+    tone(620,340,0.075,'sine',vol);
+    tone(1180,760,0.04,'triangle',vol*0.4);},
+  net:function(){bumpSfx('net');
+    noiseBurst(0.22,900,0.34,'bandpass',0,420,0.8);
+    tone(240,130,0.14,'sine',0.18);},
+  floor:function(){bumpSfx('floor');
+    tone(300,120,0.13,'sine',0.24);
+    noiseBurst(0.05,900,0.16,'lowpass');},
+  toss:function(){bumpSfx('toss');
+    noiseBurst(0.34,550,0.18,'bandpass',0,1900,2.4);},
+  serve:function(){bumpSfx('serve');
+    noiseBurst(0.06,3000,0.52,'highpass');
+    tone(980,520,0.1,'triangle',0.52);
+    noiseBurst(0.18,2400,0.2,'bandpass',0,700,1.6);},
+  whiff:function(){bumpSfx('whiff');
+    noiseBurst(0.2,1600,0.22,'bandpass',0,500,2.0);},
+  chance:function(){bumpSfx('chance');
+    tone(1320,1320,0.09,'sine',0.17);
+    tone(1760,1760,0.12,'sine',0.17,0.08);},
+  click:function(){bumpSfx('click');ensureAudio();
+    noiseBurst(0.03,2600,0.3,'highpass');
+    tone(1150,820,0.06,'triangle',0.28);},
+  whistle:function(){bumpSfx('whistle');
+    tone(2350,2350,0.16,'square',0.1);
+    tone(2350,2350,0.22,'square',0.1,0.2);
+    noiseBurst(0.36,3200,0.06,'bandpass',0,null,6);},
+  point:function(win){bumpSfx(win?'pointWin':'pointLose');
+    if(win){tone(659,659,0.13,'triangle',0.36);
+      tone(880,880,0.2,'triangle',0.38,0.12);
+      tone(1318,1318,0.24,'sine',0.22,0.24);}
+    else{tone(392,392,0.16,'triangle',0.32);
+      tone(294,262,0.28,'triangle',0.32,0.16);}},
+  cheer:function(big){bumpSfx('cheer');
+    var dur=big?1.7:0.95,vol=big?0.36:0.21;
+    noiseBurst(dur,1050,vol,'bandpass',0,850,0.55);
+    noiseBurst(dur*0.85,620,vol*0.75,'lowpass',0.05);
+    noiseBurst(dur*0.7,1900,vol*0.5,'bandpass',0.1,1500,0.8);
+    claps(big?26:13,dur*0.8,big?0.2:0.13);},
+  smash:function(){bumpSfx('smash');
+    noiseBurst(0.09,3600,0.78,'highpass');
+    tone(190,42,0.34,'sine',0.95);
+    tone(880,110,0.2,'triangle',0.58);
+    noiseBurst(0.42,2800,0.44,'bandpass',0,380,1.3);
+    tone(2100,1250,0.09,'sine',0.24);},
+  win:function(){bumpSfx('win');
+    [523,659,784,1047,784,1047,1319].forEach(function(f,i){
+      tone(f,f,0.24,'triangle',0.36,i*0.16);
+      tone(f*2,f*2,0.16,'sine',0.13,i*0.16);});
+    sfx.cheer(true);},
+  lose:function(){bumpSfx('lose');
+    [440,415,370,294].forEach(function(f,i){
+      tone(f,f*0.97,0.32,'triangle',0.32,i*0.24);});}
 };
 
 var G={mode:'menu',difficulty:'normal',scoreP:0,scoreA:0,server:'player',
@@ -1142,7 +1239,7 @@ function startMatch(){
   G.scoreP=0;G.scoreA=0;G.started=true;
   el('startOverlay').classList.add('hidden');
   el('endOverlay').classList.add('hidden');
-  ensureAudio();
+  ensureAudio();sfx.whistle();
   showMsg('比賽開始！','gold',1100);
   setupServe();
 }
@@ -1151,10 +1248,10 @@ function endPoint(winner,reason){
   G.mode='pointEnd';G.timer=1.7;
   if(winner==='player')G.scoreP++;else G.scoreA++;
   playerChar.servePose=0;aiChar.servePose=0;G.crowdExcite=1;G.incomingServe=false;
-  if(winner==='player'&&G.smashShot)sfx.cheer();
+  var wasSmash=winner==='player'&&G.smashShot;
   G.smashShot=false;G.smashBy=null;G.smashChance=false;G.smashBeaten=false;
   sfx.point(winner==='player');
-  if(winner==='player'&&G.rally>=5)sfx.cheer();
+  if(winner==='player')sfx.cheer(wasSmash||G.rally>=5);
   var label=winner==='player'?'你得分！':'電腦得分';
   showMsg(reason?reason+' · '+label:label,winner==='player'?'good':'bad',1550);
   showHint('');
@@ -1169,7 +1266,7 @@ function checkMatchEnd(){
     el('finalScore').textContent=sp+' : '+sa;
     el('endSub').textContent=win?'漂亮的勝利！換個難度再挑戰一次？':'差一點點，調整揮拍節奏再來一局！';
     el('endOverlay').classList.remove('hidden');
-    if(win)sfx.cheer();
+    if(win)sfx.win();else sfx.lose();
     updateHUD();
     return true;
   }
@@ -1269,7 +1366,7 @@ function aiHit(offsetDist){
     aiChar.swing=0;aiChar.swingDir=ball.position.x>aiPos.x?1:-1;
     aiChar.jumpT=0.5;
     ballVel.z*=0.35;ballVel.y=Math.min(ballVel.y,0.4);ballVel.x+=rand(-0.6,0.6);
-    sfx.net();
+    sfx.whiff();
     showMsg('殺球得分！','gold',900);
     return;
   }
@@ -1333,7 +1430,7 @@ function strikeServe(){
   ballSide=rand(-0.14,0.14);
   (server==='player'?playerChar:aiChar).swing=0;
   (server==='player'?playerChar:aiChar).swingDir=server==='player'?1:-1;
-  sfx.paddle(0.4);
+  sfx.serve();
   if(server==='player'&&navigator.vibrate)navigator.vibrate(14);
   G.serveStage=1;G.incomingServe=true;
   registerHit(server);
@@ -1347,6 +1444,7 @@ function strikeServe(){
 }
 function beginToss(){
   if(G.mode!=='serveWait')return;
+  sfx.toss();
   G.mode='toss';G.tossT=0;G.serveSwingK=0;
   G.serveFrom=(G.server==='player'?paddlePos:aiPos).clone();
   G.serveTargetX=G.server==='player'
@@ -1446,7 +1544,7 @@ function physicsStep(dt){
         if(distA<aiReach&&!G.aiWhiffed){ball.position.z=Math.max(ball.position.z,AI_PLANE);aiHit(distA);}
         else if(crossedA&&distA<0.55&&!G.aiWhiffed){
           G.aiWhiffed=true;aiChar.swing=0;
-          aiChar.swingDir=ax>aiPos.x?1:-1;
+          aiChar.swingDir=ax>aiPos.x?1:-1;sfx.whiff();
         }
       }
     }
@@ -1568,7 +1666,17 @@ function pointerToPaddle(clientX,clientY){
 }
 window.addEventListener('pointermove',function(e){pointerToPaddle(e.clientX,e.clientY);});
 window.addEventListener('pointerdown',function(e){
-  ensureAudio();pointerToPaddle(e.clientX,e.clientY);
+  if(AC)ensureAudio(); /* resume only; creation waits for click/touchend */
+  pointerToPaddle(e.clientX,e.clientY);
+});
+/* Unlock/resume on every real gesture, capture phase so the context is
+   running before button handlers play their sounds. touchend + click are
+   the gestures iOS Safari accepts for audio. */
+['touchstart','touchend','pointerup','click'].forEach(function(ev){
+  window.addEventListener(ev,unlockAudio,{capture:true,passive:true});
+});
+document.addEventListener('visibilitychange',function(){
+  if(!document.hidden&&AC&&soundOn)ensureAudio();
 });
 window.addEventListener('contextmenu',function(e){e.preventDefault();});
 window.addEventListener('keydown',function(e){
@@ -1591,7 +1699,7 @@ document.querySelectorAll('[data-diff]').forEach(function(b){
   b.addEventListener('click',function(){ensureAudio();setDifficulty(b.getAttribute('data-diff'));});
 });
 document.querySelectorAll('button').forEach(function(b){
-  b.addEventListener('click',function(){b.blur();});
+  b.addEventListener('click',function(){unlockAudio();sfx.click();b.blur();});
 });
 el('startBtn').addEventListener('click',startMatch);
 el('againBtn').addEventListener('click',startMatch);
@@ -1605,8 +1713,17 @@ el('landingBtn').addEventListener('click',function(){
   ensureAudio();
 });
 el('soundBtn').addEventListener('click',function(){
-  soundOn=!soundOn;el('soundBtn').textContent=soundOn?'音效 開':'音效 關';
-  if(soundOn)ensureAudio();
+  soundOn=!soundOn;
+  el('soundLabel').textContent=soundOn?'音效 開':'音效 關';
+  el('soundBtn').classList.toggle('on',soundOn);
+  el('soundBtn').setAttribute('aria-pressed',soundOn?'true':'false');
+  ensureAudio();
+  if(masterGain&&AC){
+    if(soundOn){masterGain.gain.cancelScheduledValues(AC.currentTime);
+      masterGain.gain.value=1.15;}
+    else masterGain.gain.setTargetAtTime(0,AC.currentTime+0.09,0.02);
+  }
+  if(soundOn)sfx.click();
 });
 function resize(){
   var w=window.innerWidth,h=window.innerHeight;
@@ -1769,6 +1886,8 @@ function frame(){
       smashHalo.position.copy(ball.position);
       smashHalo.scale.setScalar(1+Math.sin(elapsed*11)*0.2);
     }
+    if(G.smashChance&&!G._smashDing){G._smashDing=true;sfx.chance();}
+    if(!G.smashChance)G._smashDing=false;
     el('smashTag').className=G.smashChance?'show':'';
     if(contactFlashT>0){
       contactFlashT-=dt;
@@ -1819,7 +1938,9 @@ aiChar.grp.position.set(0,0,-2.08);
 ball.position.set(0.28,TABLE_Y+BALL_R,0.55);
 updateHUD();
 requestAnimationFrame(frame);
-window.TT={state:G,start:startMatch,serve:beginToss,landing:function(){return showLanding;},
+window.TT={state:G,start:startMatch,serve:beginToss,sfx:sfx,
+  audio:function(){return {state:AC?AC.state:'none',soundOn:soundOn,
+    counts:Object.assign({},sfxCount)};},landing:function(){return showLanding;},
   ball:function(){return ball.position;},
   ballVel:function(){return ballVel;},
   paddle:function(){return paddlePos;},
