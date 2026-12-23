@@ -409,6 +409,8 @@
       <span class="opts"><button class="btn" data-set-toggle="vibration">開</button></span></div>
     <div class="setrow"><span class="lab">進階發球<small>發球前選球種與落點；關閉時直接按發球</small></span>
       <span class="opts"><button class="btn" data-set-toggle="advServe">關</button></span></div>
+    <div class="setrow"><span class="lab">對手發球球種<small>電腦發球時顯示是下旋、側旋還是急長球</small></span>
+      <span class="opts"><button class="btn on" data-set-toggle="oppServeType">開</button></span></div>
     <div class="setrow"><span class="lab">靈敏度<small>手指移動多少、球拍跟多少</small></span>
       <input type="range" id="sensRange" min="60" max="160" step="5" value="100" aria-label="靈敏度">
       <span class="sensval" id="sensVal">100%</span></div>
@@ -443,13 +445,13 @@ function clamp(v,a,b){return v<a?a:(v>b?b:v);}
 /* ---- saved settings: quality / difficulty / sound / landing / replay /
    vibration / sensitivity / handedness survive reloads on this device ---- */
 var SETTINGS={quality:'auto',difficulty:'normal',sound:true,landing:true,
-  replay:true,vibration:true,sensitivity:1,hand:'right',advServe:false};
+  replay:true,vibration:true,sensitivity:1,hand:'right',advServe:false,oppServeType:true};
 try{
   var _saved=JSON.parse(window.localStorage.getItem('tt3d-settings')||'null');
   if(_saved&&typeof _saved==='object'){
     if(['auto','ultra','high','medium','low'].indexOf(_saved.quality)>=0)SETTINGS.quality=_saved.quality;
     if(DIFF[_saved.difficulty])SETTINGS.difficulty=_saved.difficulty;
-    ['sound','landing','replay','vibration','advServe'].forEach(function(k){
+    ['sound','landing','replay','vibration','advServe','oppServeType'].forEach(function(k){
       if(typeof _saved[k]==='boolean')SETTINGS[k]=_saved[k];});
     if(typeof _saved.sensitivity==='number')
       SETTINGS.sensitivity=clamp(_saved.sensitivity,0.6,1.6);
@@ -460,10 +462,12 @@ var sensitivity=SETTINGS.sensitivity;
 var vibrationOn=SETTINGS.vibration;
 var handSide=SETTINGS.hand==='left'?-1:1; /* +1 right hand, -1 left hand */
 var advServeOn=SETTINGS.advServe; /* serve picker; off by default */
+var oppServeTypeOn=SETTINGS.oppServeType; /* opponent serve type label; on by default */
 function saveSettings(){
   SETTINGS.sensitivity=sensitivity;SETTINGS.vibration=vibrationOn;
   SETTINGS.hand=handSide<0?'left':'right';
   SETTINGS.advServe=advServeOn;
+  SETTINGS.oppServeType=oppServeTypeOn;
   if(typeof qualityMode!=='undefined')SETTINGS.quality=qualityMode;
   if(typeof G!=='undefined'&&G)SETTINGS.difficulty=G.difficulty;
   if(typeof soundOn!=='undefined')SETTINGS.sound=soundOn;
@@ -2471,6 +2475,11 @@ function serveHintText(){
     ?'你的發球：選好球種與落點，按「發球」（'+hand+'）'
     :'你的發球：按「發球」（'+hand+'）';
 }
+function aiServeHintText(){
+  return oppServeTypeOn
+    ?'電腦發球：'+SERVE_TYPES[G.aiServeType].label+'，盯緊落點！'
+    :'電腦發球，盯緊落點！';
+}
 var paddlePos=new THREE.Vector3(0.3,1.05,PLAYER_PLANE);
 var paddleTarget=new THREE.Vector3(0.3,1.05,PLAYER_PLANE);
 var paddleVel=new THREE.Vector3(),paddlePrev=paddlePos.clone();
@@ -2760,7 +2769,7 @@ function setupServe(){
   }
   updateHUD();
   if(G.server==='player')showHint(serveHintText(),3200);
-  else showHint('電腦發球：'+SERVE_TYPES[G.aiServeType].label+'，盯緊落點！',2000);
+  else showHint(aiServeHintText(),2000);
 }
 function startMatch(){
   paused=false;
@@ -3471,6 +3480,11 @@ function setAdvServe(on){
   saveSettings();syncSettingsUI();syncServeUI();
   if(G.mode==='serveWait'&&G.server==='player')showHint(serveHintText(),2600);
 }
+function setOppServeType(on){
+  oppServeTypeOn=!!on;
+  saveSettings();syncSettingsUI();
+  if(G.mode==='serveWait'&&G.server==='ai')showHint(aiServeHintText(),2000);
+}
 function setSensitivity(v){
   sensitivity=clamp(v,0.6,1.6);
   saveSettings();syncSettingsUI();
@@ -3486,7 +3500,7 @@ function setHand(hand){
 }
 function syncSettingsUI(){
   var vals={sound:soundOn,landing:showLanding,replay:replayOn,vibration:vibrationOn,
-    advServe:advServeOn};
+    advServe:advServeOn,oppServeType:oppServeTypeOn};
   document.querySelectorAll('[data-set-toggle]').forEach(function(b){
     var on=!!vals[b.getAttribute('data-set-toggle')];
     b.textContent=on?'開':'關';
@@ -3545,6 +3559,7 @@ document.querySelectorAll('[data-set-toggle]').forEach(function(b){
     else if(k==='replay')setReplay(!replayOn);
     else if(k==='vibration')setVibration(!vibrationOn);
     else if(k==='advServe')setAdvServe(!advServeOn);
+    else if(k==='oppServeType')setOppServeType(!oppServeTypeOn);
   });
 });
 document.querySelectorAll('[data-hand]').forEach(function(b){
@@ -4015,10 +4030,11 @@ window.TT={state:G,start:startMatch,serve:beginToss,sfx:sfx,
   pause:openPause,resume:closePause,goMenu:goMenu,
   settings:function(){return {quality:qualityMode,difficulty:G.difficulty,sound:soundOn,
     landing:showLanding,replay:replayOn,vibration:vibrationOn,advServe:advServeOn,
+    oppServeType:oppServeTypeOn,
     sensitivity:sensitivity,
     hand:handSide<0?'left':'right',paused:paused,
     saved:JSON.parse(JSON.stringify(SETTINGS))};},
-  setAdvServe:setAdvServe,
+  setAdvServe:setAdvServe,setOppServeType:setOppServeType,
   setServe:function(type,side){if(SERVE_TYPES[type])serveChoice.type=type;
     if(side!=null)serveChoice.side=clamp(side,-1,1);syncServeUI();},
   serveInfo:function(){return {choice:{type:serveChoice.type,side:serveChoice.side},
@@ -4028,6 +4044,42 @@ window.TT={state:G,start:startMatch,serve:beginToss,sfx:sfx,
   setBall:function(x,y,z,vx,vy,vz){ball.position.set(x,y,z);ballVel.set(vx,vy,vz);
     ballLive=true;deadBall=false;G.mode='rally';G.lastHitter='ai';G.lastHitAt=elapsed;
     G.serveStage=0;G.bounces.player=1;G.bounces.ai=0;G.rallyClock=0;}};
+})();
+</script>
+<script>
+(function(){
+  try{
+    var guardKey='tt-best-open-counted';
+    try{
+      if(sessionStorage.getItem(guardKey))return;
+      sessionStorage.setItem(guardKey,'1');
+    }catch(e){}
+    var day='';
+    try{
+      var parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',
+        year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+      var got={};
+      for(var i=0;i<parts.length;i++)got[parts[i].type]=parts[i].value;
+      day=got.year+got.month+got.day;
+    }catch(e){
+      var d=new Date(),p=function(n){return (n<10?'0':'')+n;};
+      day=d.getFullYear()+p(d.getMonth()+1)+p(d.getDate());
+    }
+    var base='https://abacus.jasoncameron.dev/hit/xiang0909-tt-54563d8d4bdd/';
+    var keys=['best-opens','best-'+day];
+    var fire=function(){
+      for(var i=0;i<keys.length;i++){
+        try{
+          fetch(base+keys[i],{keepalive:true,cache:'no-store',
+            credentials:'omit',referrerPolicy:'no-referrer'})
+            .then(function(r){if(r&&r.body&&r.body.cancel)r.body.cancel();})
+            .catch(function(){});
+        }catch(e){}
+      }
+    };
+    if(window.requestIdleCallback)requestIdleCallback(fire,{timeout:3000});
+    else setTimeout(fire,0);
+  }catch(e){}
 })();
 </script>
 </body>
